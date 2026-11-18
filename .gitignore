@@ -3,3 +3,5 @@
 *.tfvars
 .env
 build/
+backend_override.tf
+node_modules/
