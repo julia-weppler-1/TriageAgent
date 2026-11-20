@@ -77,7 +77,17 @@ async function handle(msg, apiKey) {
     console.log(`got job for ${scanId} (try ${tries})`);
 
     const findings = await readFindings(job.findingsKey);
-    const triaged = await triage(findings, apiKey);
+        let triaged;
+    let aiStatus = "OK";
+    try {
+      triaged = await triage(findings, apiKey);
+    } catch (err) {
+      if (tries < MAX_TRIES) throw err; // let SQS retry the AI first
+      // last try: keep the scanner's findings and still alert, just without AI verdicts
+      console.error(`AI triage unavailable, saving findings without AI: ${err.message}`);
+      triaged = findings.map((f) => ({ ...f, verdict: "needs_review", reason: "AI triage unavailable", fix: "" }));
+      aiStatus = "UNAVAILABLE";
+    }
     const highs = triaged.filter((f) => f.severity === "HIGH");
 
     const triageKey = `triage/${scanId}.json`;
@@ -87,7 +97,7 @@ async function handle(msg, apiKey) {
       Body: JSON.stringify(triaged, null, 2),
       ContentType: "application/json",
     }));
-    await updateScan(scanId, { triageStatus: "COMPLETED", triageKey, highCount: highs.length });
+    await updateScan(scanId, { triageStatus: "COMPLETED", triageKey, highCount: highs.length, aiStatus });
     if (highs.length > 0) await sendAlert(scanId, highs);
 
     await sqs.send(new DeleteMessageCommand({ QueueUrl: TRIAGE_QUEUE_URL, ReceiptHandle: msg.ReceiptHandle }));
