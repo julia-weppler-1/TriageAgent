@@ -1,10 +1,16 @@
 // scan-api lambda: takes scan requests and queues them for the workers.
-// It never talks to EC2. It only writes to S3, DynamoDB and SQS.
+// It never talks to EC2. It only uses S3, DynamoDB and SQS.
+//
+// Routes (through API Gateway):
+//   POST /scans            start a scan
+//   GET  /scans            history, newest first
+//   GET  /scans/{scanId}   one scan, with its findings once they exist
+//   GET  /health           API check + when each worker was last seen
 
 import { randomUUID } from "node:crypto";
 import { DynamoDBClient } from "@aws-sdk/client-dynamodb";
-import { DynamoDBDocumentClient, PutCommand, GetCommand } from "@aws-sdk/lib-dynamodb";
-import { S3Client, PutObjectCommand } from "@aws-sdk/client-s3";
+import { DynamoDBDocumentClient, PutCommand, GetCommand, QueryCommand } from "@aws-sdk/lib-dynamodb";
+import { S3Client, PutObjectCommand, GetObjectCommand } from "@aws-sdk/client-s3";
 import { SQSClient, SendMessageCommand } from "@aws-sdk/client-sqs";
 
 // created once and reused while the lambda stays warm
@@ -14,14 +20,23 @@ const sqs = new SQSClient({});
 
 const { TABLE_NAME, BUCKET_NAME, SCAN_QUEUE_URL } = process.env;
 const ALLOWED_TARGETS = (process.env.ALLOWED_TARGETS || "").split(",").filter(Boolean);
+const ALLOWED_ORIGIN = process.env.ALLOWED_ORIGIN || "*";
 const MAX_CODE_BYTES = 200 * 1024;
 const RETENTION_DAYS = 90;
+const HISTORY_LIMIT = 50;
+const WORKERS = ["scan-worker", "triage-worker"];
+const WORKER_TIMEOUT_MS = 5 * 60 * 1000; // a worker is "down" if we haven't heard from it in 5 min
 
 export const handler = async (event) => {
+  // the browser asks first (CORS preflight) before it sends a POST with JSON
+  if (event.httpMethod === "OPTIONS") return { statusCode: 204, headers: corsHeaders(), body: "" };
+
   const route = `${event.httpMethod} ${event.resource}`;
   try {
     if (route === "POST /scans") return await createScan(event);
+    if (route === "GET /scans") return await listScans();
     if (route === "GET /scans/{scanId}") return await getScan(event.pathParameters?.scanId);
+    if (route === "GET /health") return await health();
     return error(404, "NOT_FOUND", `No route for ${route}`);
   } catch (err) {
     console.error(err);
@@ -101,6 +116,20 @@ async function createScan(event) {
   return json(202, { scanId, scanStatus: "QUEUED" });
 }
 
+// history page: uses the owner-createdAt index, so it never scans the whole table
+async function listScans() {
+  const { Items = [] } = await db.send(new QueryCommand({
+    TableName: TABLE_NAME,
+    IndexName: "owner-createdAt",
+    KeyConditionExpression: "#owner = :owner",
+    ExpressionAttributeNames: { "#owner": "owner" }, // "owner" is a reserved word in DynamoDB
+    ExpressionAttributeValues: { ":owner": "dashboard" },
+    ScanIndexForward: false, // newest first
+    Limit: HISTORY_LIMIT,
+  }));
+  return json(200, { scans: Items });
+}
+
 async function getScan(scanId) {
   if (!scanId) return error(400, "MISSING_SCAN_ID", "scanId is required.");
 
@@ -111,14 +140,48 @@ async function getScan(scanId) {
     return error(404, "SCAN_NOT_FOUND", "No scan with that ID.");
   }
 
-  // TODO: add reportUrl / triageUrl (pre-signed S3 links) once the worker writes reports
+  // add the findings once they exist: the AI report if triage finished,
+  // or the raw scanner findings if triage failed. The bucket stays private.
+  const reportKey = Item.triageKey || (Item.triageStatus === "FAILED" ? Item.findingsKey : null);
+  if (reportKey) {
+    try {
+      Item.findings = await readJson(reportKey);
+    } catch (err) {
+      console.error(`could not read ${reportKey}: ${err.message}`);
+    }
+  }
+
   return json(200, Item);
+}
+
+// the API is up if this runs. Workers are "up" if their heartbeat row is recent.
+async function health() {
+  const workers = {};
+  for (const name of WORKERS) {
+    const { Item } = await db.send(new GetCommand({ TableName: TABLE_NAME, Key: { scanId: `HEARTBEAT#${name}` } }));
+    const lastSeen = Item?.updatedAt ?? null;
+    workers[name] = { lastSeen, up: lastSeen !== null && Date.now() - Date.parse(lastSeen) < WORKER_TIMEOUT_MS };
+  }
+  return json(200, { status: "ok", workers });
+}
+
+async function readJson(key) {
+  const obj = await s3.send(new GetObjectCommand({ Bucket: BUCKET_NAME, Key: key }));
+  return JSON.parse(await obj.Body.transformToString());
+}
+
+function corsHeaders() {
+  return {
+    "Access-Control-Allow-Origin": ALLOWED_ORIGIN,
+    "Access-Control-Allow-Methods": "GET,POST,OPTIONS",
+    "Access-Control-Allow-Headers": "Content-Type",
+  };
 }
 
 function json(statusCode, body) {
   return {
     statusCode,
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", ...corsHeaders() },
     body: JSON.stringify(body),
   };
 }
