@@ -2,7 +2,7 @@
 // It never talks to EC2. It only uses S3, DynamoDB and SQS.
 //
 // Routes (through API Gateway):
-//   POST /scans            start a scan
+//   POST /scans            start a scan (pasted code, files from a GitHub PR, or a pentest URL)
 //   GET  /scans            history, newest first
 //   GET  /scans/{scanId}   one scan, with its findings once they exist
 //   GET  /health           API check + when each worker was last seen
@@ -21,7 +21,10 @@ const sqs = new SQSClient({});
 const { TABLE_NAME, BUCKET_NAME, SCAN_QUEUE_URL } = process.env;
 const ALLOWED_TARGETS = (process.env.ALLOWED_TARGETS || "").split(",").filter(Boolean);
 const ALLOWED_ORIGIN = process.env.ALLOWED_ORIGIN || "*";
-const MAX_CODE_BYTES = 200 * 1024;
+const MAX_CODE_BYTES = 200 * 1024; // for all files together
+const MAX_FILES = 50;
+const MAX_PATH_LENGTH = 300;
+const REPO_PATTERN = /^[\w.-]+\/[\w.-]+$/; // owner/name, like julia-weppler-1/TriageAgent
 const RETENTION_DAYS = 90;
 const HISTORY_LIMIT = 50;
 const WORKERS = ["scan-worker", "triage-worker"];
@@ -52,17 +55,27 @@ async function createScan(event) {
     return error(400, "INVALID_JSON", "Request body must be valid JSON.");
   }
 
+  // where the scan came from: the dashboard, or a GitHub pull request
+  let origin = { source: "dashboard", owner: "dashboard" };
+  if (body.repo !== undefined) {
+    if (typeof body.repo !== "string" || !REPO_PATTERN.test(body.repo)) {
+      return error(400, "INVALID_REPO", "repo must look like owner/name.");
+    }
+    origin = { source: "github", owner: `github#${body.repo}`, repo: body.repo };
+    if (body.prNumber !== undefined) {
+      if (!Number.isInteger(body.prNumber) || body.prNumber < 1) {
+        return error(400, "INVALID_PR_NUMBER", "prNumber must be a positive whole number.");
+      }
+      origin.prNumber = body.prNumber;
+    }
+  }
+
   // check the input and turn it into the format the worker expects
   let input;
   if (body.type === "SAST") {
-    if (typeof body.code !== "string" || body.code.length === 0) {
-      return error(400, "MISSING_CODE", "SAST scans need some code.");
-    }
-    if (Buffer.byteLength(body.code) > MAX_CODE_BYTES) {
-      return error(400, "INPUT_TOO_LARGE", "Code must be under 200 KB.");
-    }
-    // dashboard pastes are stored as one file so the worker only handles one shape
-    input = { version: 1, type: "SAST", files: [{ path: "pasted.js", code: body.code }] };
+    const result = sastFiles(body);
+    if (result.error) return result.error;
+    input = { version: 1, type: "SAST", files: result.files };
   } else if (body.type === "PENTEST") {
     const url = body.targetUrl;
     if (typeof url !== "string" || !ALLOWED_TARGETS.some((prefix) => url.startsWith(prefix))) {
@@ -90,15 +103,14 @@ async function createScan(event) {
     scanId,
     itemType: "SCAN",
     type: input.type,
-    source: "dashboard",
-    owner: "dashboard",
+    ...origin,
     inputKey,
     scanStatus: "QUEUED",
     attempts: 0,
     createdAt: now,
     updatedAt: now,
     expiresAt: Math.floor(Date.now() / 1000) + RETENTION_DAYS * 24 * 60 * 60,
-    ...(input.type === "SAST" ? { fileCount: 1 } : { targetUrl: input.targetUrl }),
+    ...(input.type === "SAST" ? { fileCount: input.files.length } : { targetUrl: input.targetUrl }),
   };
   await db.send(new PutCommand({
     TableName: TABLE_NAME,
@@ -116,14 +128,52 @@ async function createScan(event) {
   return json(202, { scanId, scanStatus: "QUEUED" });
 }
 
-// history page: uses the owner-createdAt index, so it never scans the whole table
+// SAST input comes in two shapes, both turned into a list of files for the worker:
+//   dashboard:  { code: "..." }                        -> one file called pasted.js
+//   GitHub PR:  { files: [{ path: "src/a.js", code: "..." }, ...] }
+function sastFiles(body) {
+  if (body.files !== undefined) {
+    if (!Array.isArray(body.files) || body.files.length === 0) {
+      return { error: error(400, "MISSING_FILES", "files must be a list with at least one file.") };
+    }
+    if (body.files.length > MAX_FILES) {
+      return { error: error(400, "TOO_MANY_FILES", `A scan can have at most ${MAX_FILES} files.`) };
+    }
+    let totalBytes = 0;
+    const files = [];
+    for (const f of body.files) {
+      if (typeof f?.path !== "string" || f.path.length === 0 || f.path.length > MAX_PATH_LENGTH) {
+        return { error: error(400, "INVALID_FILE", "Every file needs a path (up to 300 characters).") };
+      }
+      if (typeof f.code !== "string") {
+        return { error: error(400, "INVALID_FILE", `File ${f.path} needs its code as text.`) };
+      }
+      totalBytes += Buffer.byteLength(f.code);
+      files.push({ path: f.path, code: f.code }); // keep only these two fields
+    }
+    if (totalBytes > MAX_CODE_BYTES) {
+      return { error: error(400, "INPUT_TOO_LARGE", "All files together must be under 200 KB.") };
+    }
+    return { files };
+  }
+
+  if (typeof body.code !== "string" || body.code.length === 0) {
+    return { error: error(400, "MISSING_CODE", "SAST scans need some code.") };
+  }
+  if (Buffer.byteLength(body.code) > MAX_CODE_BYTES) {
+    return { error: error(400, "INPUT_TOO_LARGE", "Code must be under 200 KB.") };
+  }
+  return { files: [{ path: "pasted.js", code: body.code }] };
+}
+
+// history page: every scan (dashboard and GitHub), newest first.
+// uses the itemType-createdAt index, so it never scans the whole table
 async function listScans() {
   const { Items = [] } = await db.send(new QueryCommand({
     TableName: TABLE_NAME,
-    IndexName: "owner-createdAt",
-    KeyConditionExpression: "#owner = :owner",
-    ExpressionAttributeNames: { "#owner": "owner" }, // "owner" is a reserved word in DynamoDB
-    ExpressionAttributeValues: { ":owner": "dashboard" },
+    IndexName: "itemType-createdAt",
+    KeyConditionExpression: "itemType = :scan",
+    ExpressionAttributeValues: { ":scan": "SCAN" },
     ScanIndexForward: false, // newest first
     Limit: HISTORY_LIMIT,
   }));
