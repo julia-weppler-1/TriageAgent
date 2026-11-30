@@ -1,0 +1,5 @@
+{
+  "httpMethod": "POST",
+  "resource": "/scans",
+  "body": "{\"type\":\"SAST\",\"code\":\"const express = require(\\\"express\\\");\\nconst { exec } = require(\\\"child_process\\\");\\nconst API_KEY = \\\"sk_live_9f8a7b6c5d4e\\\";\\napp.get(\\\"/calc\\\", (req, res) => res.send(eval(req.query.expr)));\\napp.get(\\\"/ping\\\", (req, res) => exec(\\\"ping -c 1 \\\" + req.query.host));\\napp.get(\\\"/user\\\", (req, res) => db.query(\\\"SELECT * FROM users WHERE name = '\\\" + req.query.name + \\\"'\\\"));\\nconst sessionId = Math.random().toString(36).slice(2);\\n// test helper, only runs in unit tests\\nconsole.log(\\\"test user email:\\\", fakeUser.email);\"}"
+}

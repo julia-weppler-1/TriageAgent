@@ -1,0 +1,31 @@
+#!/bin/bash
+set -euxo pipefail
+
+dnf install -y docker
+systemctl enable --now docker
+
+REGISTRY=${registry}
+aws ecr get-login-password --region us-east-1 | docker login --username AWS --password-stdin $REGISTRY
+
+# no keys anywhere: both containers get credentials from the instance role,
+# and the triage worker reads the Nebius key from SSM at startup
+docker run -d --name scan-worker --restart unless-stopped \
+  --log-driver awslogs --log-opt awslogs-region=us-east-1 \
+  --log-opt awslogs-group=${log_group} --log-opt awslogs-stream=scan-worker \
+  -e AWS_REGION=us-east-1 \
+  -e SCAN_QUEUE_URL=${scan_queue_url} \
+  -e TRIAGE_QUEUE_URL=${triage_queue_url} \
+  -e BUCKET_NAME=${bucket_name} \
+  -e TABLE_NAME=${table_name} \
+  -e ALLOWED_TARGETS=${allowed_targets} \
+  $REGISTRY/${scan_image}
+
+docker run -d --name triage-worker --restart unless-stopped \
+  --log-driver awslogs --log-opt awslogs-region=us-east-1 \
+  --log-opt awslogs-group=${log_group} --log-opt awslogs-stream=triage-worker \
+  -e AWS_REGION=us-east-1 \
+  -e TRIAGE_QUEUE_URL=${triage_queue_url} \
+  -e BUCKET_NAME=${bucket_name} \
+  -e TABLE_NAME=${table_name} \
+  -e ALERT_TOPIC_ARN=${alert_topic_arn} \
+  $REGISTRY/${triage_image}

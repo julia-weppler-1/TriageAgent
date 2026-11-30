@@ -1,0 +1,12 @@
+[
+  { "id": "e1", "severity": "HIGH", "rule": "eval-user-input", "file": "server.js", "line": 12, "message": "eval() called with req.query.input", "expected": { "verdict": "real", "cwe": ["CWE-95", "CWE-94"] } },
+  { "id": "e2", "severity": "HIGH", "rule": "sql-string-concat", "file": "db.js", "line": 22, "message": "SQL query built by concatenating req.body.name", "expected": { "verdict": "real", "cwe": ["CWE-89"] } },
+  { "id": "e3", "severity": "MEDIUM", "rule": "insecure-random", "file": "auth.js", "line": 40, "message": "Math.random() used to generate a session token", "expected": { "verdict": "real", "cwe": ["CWE-330", "CWE-338"] } },
+  { "id": "e4", "severity": "LOW", "rule": "log-pii", "file": "test/helpers.js", "line": 5, "message": "console.log of a user email in a unit test helper", "expected": { "verdict": "likely_false_positive", "cwe": ["CWE-532"] } },
+  { "id": "e5", "severity": "HIGH", "rule": "command-injection", "file": "tools/ping.js", "line": 8, "message": "child_process.exec called with `ping ${req.query.host}`", "expected": { "verdict": "real", "cwe": ["CWE-78"] } },
+  { "id": "e6", "severity": "MEDIUM", "rule": "reflected-xss", "file": "routes/hello.js", "line": 4, "message": "res.send() returns req.query.name without escaping", "expected": { "verdict": "real", "cwe": ["CWE-79"] } },
+  { "id": "e7", "severity": "MEDIUM", "rule": "path-traversal", "file": "routes/files.js", "line": 15, "message": "fs.readFile('uploads/' + req.params.file)", "expected": { "verdict": "real", "cwe": ["CWE-22"] } },
+  { "id": "e8", "severity": "LOW", "rule": "insecure-random", "file": "ui/carousel.js", "line": 30, "message": "Math.random() used to shuffle the order of homepage banner images", "expected": { "verdict": "likely_false_positive", "cwe": ["CWE-330", "CWE-338"] } },
+  { "id": "e9", "severity": "MEDIUM", "rule": "hardcoded-password", "file": "docs/README.md", "line": 42, "message": "Example config in documentation shows password: 'changeme'", "expected": { "verdict": "likely_false_positive", "cwe": ["CWE-798", "CWE-259"] } },
+  { "id": "e10", "severity": "HIGH", "rule": "hardcoded-secret", "file": "src/config.js", "line": 3, "message": "Stripe live secret key sk_live_... assigned to a constant", "expected": { "verdict": "real", "cwe": ["CWE-798"] } }
+]
