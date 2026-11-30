@@ -25,11 +25,7 @@ variable "triage_image_tag" {
   default = "v5"
 }
 
-# these come from the infra/api outputs
-variable "scan_queue_url" { type = string }
-variable "triage_queue_url" { type = string }
-variable "bucket_name" { type = string }
-variable "table_name" { type = string }
+# ARN of the SNS topic for HIGH severity emails
 variable "alert_topic_arn" { type = string }
 
 variable "allowed_targets" {
