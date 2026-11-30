@@ -1,4 +1,4 @@
-# scan-api lambda (POST /scans and GET /scans/{scanId})
+# scan-api lambda (POST /scans, GET /scans, GET /scans/{scanId}, GET /health)
 # learner lab doesn't let us create iam roles, so the lambda uses the existing LabRole
 
 data "aws_caller_identity" "current" {}
