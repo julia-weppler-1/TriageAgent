@@ -6,7 +6,8 @@ const fs = require("fs");
 
 const JS_FILE = /\.(c|m)?js$/;
 const SKIP = /(^|\/)(node_modules|dist|build|vendor)\//;
-const MAX_BYTES = 200 * 1024; // same limit as the API
+const MAX_BYTES = 200 * 1024;
+const MAX_FILES = 50;
 const POLL_SECONDS = Number(process.env.SCAN_POLL_SECONDS || 10);
 const MARKER = "<!-- triageagent-scan -->";
 const SEVERITY_ORDER = { HIGH: 0, MEDIUM: 1, LOW: 2 };
@@ -40,22 +41,20 @@ module.exports = async ({ github, context, core }) => {
     return;
   }
 
-  // 2. the API takes one block of code, so join the files together
-  const code = paths.map((path) => fs.readFileSync(path, "utf8")).join("\n");
-  if (Buffer.byteLength(code) > MAX_BYTES) {
-    core.setFailed(`The changed JavaScript is over 200 KB, which is more than TriageAgent accepts in one scan.`);
+  // 2. read each file. The API keeps their paths
+  const files = paths.map((path) => ({ path, code: fs.readFileSync(path, "utf8") }));
+  if (files.length > MAX_FILES) {
+    core.setFailed(`This PR changes ${files.length} JavaScript files. TriageAgent accepts up to ${MAX_FILES} in one scan.`);
+    return;
+  }
+  if (files.reduce((sum, f) => sum + Buffer.byteLength(f.code), 0) > MAX_BYTES) {
+    core.setFailed("The changed JavaScript is over 200 KB, which is more than TriageAgent accepts in one scan.");
     return;
   }
 
-  // 3. start the scan (source/repo/pr are extra info the API can store later)
+  // 3. start the scan. repo and prNumber mark it as a GitHub scan in History
   core.info(`Scanning ${paths.length} file(s): ${paths.join(", ")}`);
-  const { scanId } = await api("POST", "/scans", {
-    type: "SAST",
-    code,
-    source: "github",
-    repo: `${owner}/${repo}`,
-    pr: prNumber,
-  });
+  const { scanId } = await api("POST", "/scans", { type: "SAST", files, repo: `${owner}/${repo}`, prNumber });
   core.info(`Started scan ${scanId}`);
 
   // 4. wait until the scan and the AI triage are both finished
@@ -102,9 +101,9 @@ module.exports = async ({ github, context, core }) => {
   const findings = scan?.findings;
   if (findings?.length) {
     const cell = (s) => String(s ?? "").replace(/\|/g, "\\|").replace(/\n/g, " ");
-    body += "| Severity | Issue | AI verdict | Suggested fix |\n|---|---|---|---|\n";
+    body += "| Severity | Where | Issue | AI verdict | Suggested fix |\n|---|---|---|---|---|\n";
     for (const f of [...findings].sort((a, b) => SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity])) {
-      body += `| ${cell(f.severity)} | ${cell(f.message)} | ${cell(f.verdict)}: ${cell(f.reason)} | ${cell(f.fix)} |\n`;
+      body += `| ${cell(f.severity)} | \`${cell(`${f.file}:${f.line}`)}\` | ${cell(f.message)} | ${cell(f.verdict)}: ${cell(f.reason)} | ${cell(f.fix)} |\n`;
     }
   } else if (failure) {
     body += failure + "\n";
