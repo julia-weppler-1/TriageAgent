@@ -43,3 +43,12 @@ output "triage_dlq_url" {
 output "scan_api_function_name" {
   value = aws_lambda_function.scan_api.function_name
 }
+
+output "reaper_function_name" {
+  value = aws_lambda_function.reaper.function_name
+}
+
+# the frontend uses this as VITE_API_URL
+output "api_url" {
+  value = aws_api_gateway_stage.prod.invoke_url
+}

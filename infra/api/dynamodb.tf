@@ -30,7 +30,21 @@ resource "aws_dynamodb_table" "scans" {
     type = "S"
   }
 
-  # for the history page
+  attribute {
+    name = "itemType"
+    type = "S"
+  }
+
+  # history page: all scans (dashboard + GitHub), newest first.
+  # heartbeat rows have no createdAt, so they are never in this index
+  global_secondary_index {
+    name            = "itemType-createdAt"
+    hash_key        = "itemType"
+    range_key       = "createdAt"
+    projection_type = "ALL"
+  }
+
+  # scans from one place only (dashboard, or one GitHub repo)
   global_secondary_index {
     name            = "owner-createdAt"
     hash_key        = "owner"

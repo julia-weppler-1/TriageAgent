@@ -1,0 +1,5 @@
+{
+  "httpMethod": "POST",
+  "resource": "/scans",
+  "body": "{\"type\":\"SAST\",\"repo\":\"julia-weppler-1/demo-repo\",\"prNumber\":1,\"files\":[{\"path\":\"src/app.js\",\"code\":\"const API_KEY = \\\"sk_live_9f8a7b6c5d4e\\\";\\napp.get(\\\"/calc\\\", (req, res) => res.send(eval(req.query.expr)));\"},{\"path\":\"src/db.js\",\"code\":\"app.get(\\\"/user\\\", (req, res) => db.query(\\\"SELECT * FROM users WHERE name = '\\\" + req.query.name + \\\"'\\\"));\"}]}"
+}
