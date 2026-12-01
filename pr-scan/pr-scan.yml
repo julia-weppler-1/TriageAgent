@@ -1,0 +1,39 @@
+# This YAML scans the JavaScript changed in a pull request with TriageAgent, comments
+# the findings on the PR, and fails if any HIGH severity findings come back.
+# We make "TriageAgent scan" a required check in branch protection so those PRs
+# can't be merged.
+#
+# This can go in the repo being protected (the demo repo) as .github/workflows/pr-scan.yml,
+# with pr-scan.js as .github/scripts/pr-scan.js.
+
+name: PR scan
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+  pull-requests: write # to comment the results
+
+# a new push to the PR cancels the scan of the older commit
+concurrency:
+  group: pr-scan-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  scan:
+    name: TriageAgent scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/github-script@v7
+        env:
+          TRIAGE_API_URL: ${{ vars.TRIAGE_API_URL }}
+          SCAN_TIMEOUT_MINUTES: 10
+        with:
+          script: |
+            const run = require("./.github/scripts/pr-scan.js");
+            await run({ github, context, core });
