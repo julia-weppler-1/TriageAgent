@@ -17,7 +17,7 @@ variable "instance_profile" {
 
 variable "scan_image_tag" {
   type    = string
-  default = "v2"
+  default = "v3"
 }
 
 variable "triage_image_tag" {
